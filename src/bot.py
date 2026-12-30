@@ -7,6 +7,7 @@ from controllers.ground_controller import GroundController
 from controllers.recovery_controller import RecoveryController
 from intelligence.targeting import choose_target, find_intercept
 from mechanics.flip import angle_to, dodge, dodge_into_ball
+from mechanics.wavedash import Wavedash, should_land_wavedash, should_wavedash
 from util.boost_pad_tracker import BoostPadTracker
 from util.sequence import Sequence
 from util.vec import Vec3
@@ -65,10 +66,15 @@ class VortexBot(Bot):
             target_location = ball_location
 
         if self.recovery_controller.needs_recovery(my_car):
+            if should_land_wavedash(my_car):
+                self.sequence = Sequence([Wavedash(self.index, takeoff=False)])
+                return self.sequence.tick(packet)
             plan = "RECOVERY"
             controls = self.recovery_controller.recover(my_car, target_location)
         else:
-            self.sequence = self._choose_dodge(my_car, ball_location, plan)
+            self.sequence = self._choose_sequence(
+                my_car, ball_location, target_location, plan
+            )
             if self.sequence is not None:
                 return self.sequence.tick(packet)
             controls = self.ground_controller.drive(my_car, target_location)
@@ -77,7 +83,9 @@ class VortexBot(Bot):
 
         return controls
 
-    def _choose_dodge(self, car, ball: Vec3, plan: str) -> Sequence | None:
+    def _choose_sequence(
+        self, car, ball: Vec3, target: Vec3, plan: str
+    ) -> Sequence | None:
         if plan == "KICKOFF":
             distance = (ball - Vec3(car.physics.location)).flat().length()
             if distance < KICKOFF_FLIP_DISTANCE:
@@ -85,7 +93,11 @@ class VortexBot(Bot):
             return None
         if plan == "ATTACK":
             attack = 1.0 if car.team == 0 else -1.0
-            return dodge_into_ball(car, self.ball_prediction, attack)
+            flip = dodge_into_ball(car, self.ball_prediction, attack)
+            if flip is not None:
+                return flip
+        if should_wavedash(car, target):
+            return Sequence([Wavedash(self.index, takeoff=True)])
         return None
 
     def _render(self, velocity, target_location: Vec3, intercept: Vec3, plan: str):
