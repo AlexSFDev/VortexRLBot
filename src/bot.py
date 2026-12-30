@@ -1,19 +1,24 @@
 from typing import override
 
-from rlbot.flat import CarAnchor, ControllerState, GamePacket
+from rlbot.flat import CarAnchor, ControllerState, GamePacket, MatchPhase
 from rlbot.managers import Bot
 
 from controllers.ground_controller import GroundController
 from controllers.recovery_controller import RecoveryController
 from intelligence.targeting import choose_target, find_intercept
+from mechanics.flip import angle_to, dodge, dodge_into_ball
 from util.boost_pad_tracker import BoostPadTracker
+from util.sequence import Sequence
 from util.vec import Vec3
+
+KICKOFF_FLIP_DISTANCE = 550.0
 
 
 class VortexBot(Bot):
     boost_pad_tracker: BoostPadTracker
     ground_controller: GroundController
     recovery_controller: RecoveryController
+    sequence: Sequence | None
 
     @override
     def initialize(self):
@@ -21,18 +26,30 @@ class VortexBot(Bot):
         self.boost_pad_tracker.initialize_boosts(self.field_info)
         self.ground_controller = GroundController()
         self.recovery_controller = RecoveryController()
+        self.sequence = None
 
     @override
     def get_output(self, packet: GamePacket) -> ControllerState:
         self.boost_pad_tracker.update_boost_status(packet)
 
         if not packet.balls or self.index >= len(packet.players):
+            self.sequence = None
             return ControllerState()
 
         my_car = packet.players[self.index]
+        phase = packet.match_info.match_phase
+
+        if my_car.demolished_timeout > 0 or phase not in (
+            MatchPhase.Active,
+            MatchPhase.Kickoff,
+        ):
+            self.sequence = None
 
         if my_car.demolished_timeout > 0:
             return ControllerState()
+
+        if self.sequence is not None and not self.sequence.done:
+            return self.sequence.tick(packet)
 
         ball_location = Vec3(packet.balls[0].physics.location)
         intercept = find_intercept(
@@ -43,15 +60,33 @@ class VortexBot(Bot):
         )
         target_location, plan = choose_target(my_car, intercept)
 
+        if phase == MatchPhase.Kickoff:
+            plan = "KICKOFF"
+            target_location = ball_location
+
         if self.recovery_controller.needs_recovery(my_car):
             plan = "RECOVERY"
             controls = self.recovery_controller.recover(my_car, target_location)
         else:
+            self.sequence = self._choose_dodge(my_car, ball_location, plan)
+            if self.sequence is not None:
+                return self.sequence.tick(packet)
             controls = self.ground_controller.drive(my_car, target_location)
 
         self._render(my_car.physics.velocity, target_location, intercept, plan)
 
         return controls
+
+    def _choose_dodge(self, car, ball: Vec3, plan: str) -> Sequence | None:
+        if plan == "KICKOFF":
+            distance = (ball - Vec3(car.physics.location)).flat().length()
+            if distance < KICKOFF_FLIP_DISTANCE:
+                return dodge(angle_to(car, ball), 0.08)
+            return None
+        if plan == "ATTACK":
+            attack = 1.0 if car.team == 0 else -1.0
+            return dodge_into_ball(car, self.ball_prediction, attack)
+        return None
 
     def _render(self, velocity, target_location: Vec3, intercept: Vec3, plan: str):
         speed = Vec3(velocity).length()
