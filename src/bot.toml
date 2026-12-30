@@ -1,0 +1,26 @@
+#:schema https://rlbot.org/schemas/agent.json
+
+[settings]
+name = "Vortex"
+loadout_file = "loadout.toml"
+root_dir = ""
+run_command = "..\\venv\\Scripts\\python bot.py"
+run_command_linux = "../venv/bin/python bot.py"
+agent_id = "alexsfdev/vortex"
+logo_file = ""
+
+[details]
+description = """
+Vortex is an advanced Rocket League freestyle AI
+developed using Python and RLBot v5.
+
+Its goal is to combine competitive gameplay with
+advanced aerial mechanics, creative freestyle
+combinations and intelligent ball prediction.
+"""
+
+fun_fact = "Designed to make the impossible look effortless."
+source_link = "https://github.com/AlexSFDev/VortexRLBot"
+developer = "AlexSFDev"
+language = "Python"
+tags = ["1v1"]
