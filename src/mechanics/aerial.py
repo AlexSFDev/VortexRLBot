@@ -3,8 +3,9 @@ from typing import Callable
 from rlbot.flat import AirState, BallPrediction, ControllerState, GamePacket, PlayerInfo
 
 from controllers.aerial_controller import point_nose
+from intelligence.shot_selector import pick_goal_point
 from mechanics.flip import angle_to
-from util.ball_prediction_analysis import find_slice_at_time
+from util.ball_prediction_analysis import find_slice_at_time, predict_future_goal
 from util.orientation import Orientation
 from util.sequence import Step, StepResult
 from util.vec import Vec3
@@ -16,16 +17,15 @@ SECOND_JUMP_TIME = 0.25
 SECOND_JUMP_END = 0.3
 BOOST_ACCELERATION = 1058.0
 BOOST_PER_SECOND = 33.3
-MAX_PLANNED_ACCELERATION = 850.0
 ABORT_ACCELERATION = 1600.0
-MIN_HEIGHT = 300.0
-MAX_HEIGHT = 1500.0
+MIN_HEIGHT = 250.0
+MAX_HEIGHT = 1800.0
 MIN_TIME = 0.8
-MAX_TIME = 2.5
-MAX_START_ANGLE = 0.5
+MAX_TIME = 3.0
 CONTACT_OFFSET = 130.0
 BALL_DRIFT_LIMIT = 150.0
-GOAL_Y = 5120.0
+CORNER_X = 3500.0
+CORNER_DEPTH = 2000.0
 
 
 def required_acceleration(
@@ -77,7 +77,7 @@ class Aerial(Step):
         if time_left < -0.1 or (elapsed > 0.4 and car.air_state == AirState.OnGround):
             return StepResult(ControllerState(), True)
 
-        if time_left > 0.1 and self._ball_moved():
+        if time_left > 0.1 and not self._track_ball():
             return StepResult(ControllerState(), True)
 
         acceleration = required_acceleration(
@@ -112,15 +112,23 @@ class Aerial(Step):
 
         return StepResult(controls, False)
 
-    def _ball_moved(self) -> bool:
+    def _track_ball(self) -> bool:
         ball_slice = find_slice_at_time(self.prediction(), self.arrival)
         if ball_slice is None:
-            return True
-        return Vec3(ball_slice.physics.location).dist(self.ball) > BALL_DRIFT_LIMIT
+            return False
+        ball = Vec3(ball_slice.physics.location)
+        if ball.dist(self.ball) > BALL_DRIFT_LIMIT:
+            return False
+        self.target = self.target + (ball - self.ball)
+        self.ball = ball
+        return True
 
 
 def find_aerial(
-    packet: GamePacket, index: int, prediction: Callable[[], BallPrediction]
+    packet: GamePacket,
+    index: int,
+    prediction: Callable[[], BallPrediction],
+    saving: bool,
 ) -> Aerial | None:
     car = packet.players[index]
     location = Vec3(car.physics.location)
@@ -131,32 +139,51 @@ def find_aerial(
     if car.air_state != AirState.OnGround or orientation.up.z < 0.9 or location.z > 25:
         return None
 
+    max_angle = 1.2 if saving else 0.5
+    max_acceleration = 900.0 if saving else 850.0
+    max_depth = 5100.0 if saving else 5000.0
+    deadline = now + MAX_TIME
+
+    if saving:
+        goal_slice = predict_future_goal(prediction())
+        if goal_slice is not None:
+            deadline = min(deadline, goal_slice.game_seconds)
+
     slices = prediction().slices
 
     for i in range(0, len(slices), 6):
         ball_slice = slices[i]
-        time_left = ball_slice.game_seconds - now
-        if time_left > MAX_TIME:
+        if ball_slice.game_seconds > deadline:
             break
 
+        time_left = ball_slice.game_seconds - now
         ball = Vec3(ball_slice.physics.location)
         if (
             time_left < MIN_TIME
             or not MIN_HEIGHT < ball.z < MAX_HEIGHT
-            or abs(ball.y) > 5000
+            or abs(ball.y) > max_depth
             or (ball.y - location.y) * attack < 0
-            or abs(angle_to(car, ball)) > MAX_START_ANGLE
+            or abs(angle_to(car, ball)) > max_angle
         ):
             continue
 
-        goal = Vec3(0, attack * GOAL_Y, 320)
-        target = ball - (goal - ball).normalized() * CONTACT_OFFSET
+        if saving:
+            side = ball.x if abs(ball.x) > 200 else ball.x - location.x
+            aim = Vec3(
+                CORNER_X if side >= 0 else -CORNER_X,
+                ball.y + attack * CORNER_DEPTH,
+                ball.z + 200,
+            )
+        else:
+            aim = pick_goal_point(packet, index, ball)
+
+        target = ball - (aim - ball).normalized() * CONTACT_OFFSET
         acceleration = required_acceleration(
             car, target, time_left, 0, packet.match_info.world_gravity_z
         ).length()
         boost_needed = acceleration / BOOST_ACCELERATION * time_left * BOOST_PER_SECOND
 
-        if acceleration < MAX_PLANNED_ACCELERATION and car.boost >= boost_needed:
+        if acceleration < max_acceleration and car.boost >= boost_needed:
             return Aerial(index, prediction, target, ball, ball_slice.game_seconds)
 
     return None

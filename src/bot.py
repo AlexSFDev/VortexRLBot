@@ -8,6 +8,7 @@ from controllers.recovery_controller import RecoveryController
 from intelligence.boost_manager import choose_boost_pad
 from intelligence.defence import plan_defence
 from intelligence.demo_avoidance import find_demo_threat
+from intelligence.shot_selector import pick_goal_point
 from intelligence.targeting import choose_target, find_intercept
 from mechanics.aerial import Aerial, find_aerial
 from mechanics.flip import angle_to, dodge, dodge_into_ball
@@ -64,7 +65,8 @@ class VortexBot(Bot):
             ball_location,
             packet.match_info.seconds_elapsed,
         )
-        target_location, plan = choose_target(my_car, intercept)
+        goal = pick_goal_point(packet, self.index, intercept)
+        target_location, plan = choose_target(my_car, intercept, goal)
         desired_speed = 2300.0
         threat = None
 
@@ -111,8 +113,9 @@ class VortexBot(Bot):
             if self.sequence is not None:
                 step = self.sequence.steps[0]
                 if isinstance(step, Aerial):
+                    label = "AERIAL SAVE" if plan == "SAVE" else "AERIAL SHOT"
                     self._render(
-                        my_car.physics.velocity, step.target, step.ball, "AERIAL"
+                        my_car.physics.velocity, step.target, step.ball, label
                     )
                 return self.sequence.tick(packet)
             if pad is not None:
@@ -138,7 +141,9 @@ class VortexBot(Bot):
         if plan == "SHADOW":
             return None
         if plan in ("ATTACK", "SAVE"):
-            aerial = find_aerial(packet, self.index, lambda: self.ball_prediction)
+            aerial = find_aerial(
+                packet, self.index, lambda: self.ball_prediction, plan == "SAVE"
+            )
             if aerial is not None:
                 return Sequence([aerial])
             attack = 1.0 if car.team == 0 else -1.0

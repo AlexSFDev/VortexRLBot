@@ -18,7 +18,7 @@ POSSESSION_DISTANCE = 500.0
 POSSESSION_MARGIN = 300.0
 SHADOW_GAP = 1800.0
 CHALLENGE_DISTANCE = 2200.0
-MIN_SHADOW_SPEED = 300.0
+MIN_DEFENCE_SPEED = 300.0
 
 
 @dataclass(slots=True)
@@ -36,12 +36,15 @@ def plan_defence(
     shot = predict_future_goal(prediction)
 
     if shot is not None and shot.physics.location.y * attack < 0:
-        return _save(car, prediction, shot, attack, packet.match_info.seconds_elapsed)
+        return _save(packet, car, prediction, shot, attack)
 
     return _shadow(packet, car, attack)
 
 
-def _save(car: PlayerInfo, prediction, shot, attack: float, now: float) -> DefencePlan:
+def _save(
+    packet: GamePacket, car: PlayerInfo, prediction, shot, attack: float
+) -> DefencePlan:
+    now = packet.match_info.seconds_elapsed
     location = Vec3(car.physics.location)
     speed = max(Vec3(car.physics.velocity).length(), MIN_ASSUMED_SPEED)
 
@@ -72,11 +75,19 @@ def _save(car: PlayerInfo, prediction, shot, attack: float, now: float) -> Defen
         offset = min(distance * 0.3, 500.0)
         return DefencePlan("SAVE", ball - clear_direction * offset, MAX_SPEED)
 
-    block_x = max(
-        -GOAL_HALF_WIDTH, min(GOAL_HALF_WIDTH, float(shot.physics.location.x))
-    )
+    current_ball = Vec3(packet.balls[0].physics.location)
+
+    if (location.y - current_ball.y) * attack > 0:
+        block_x = -GOAL_HALF_WIDTH if current_ball.x > 0 else GOAL_HALF_WIDTH
+    else:
+        block_x = max(
+            -GOAL_HALF_WIDTH, min(GOAL_HALF_WIDTH, float(shot.physics.location.x))
+        )
+
     block = Vec3(block_x, -attack * (GOAL_Y - 100), 0)
-    return DefencePlan("SAVE", block, MAX_SPEED)
+    block_speed = (block - location).flat().length() * 2
+    block_speed = max(MIN_DEFENCE_SPEED, min(MAX_SPEED, block_speed))
+    return DefencePlan("SAVE", block, block_speed)
 
 
 def _shadow(packet: GamePacket, car: PlayerInfo, attack: float) -> DefencePlan | None:
@@ -111,5 +122,5 @@ def _shadow(packet: GamePacket, car: PlayerInfo, attack: float) -> DefencePlan |
     gap = (target - location).flat().length()
     ball_speed = Vec3(packet.balls[0].physics.velocity).flat().length()
     speed = ball_speed + (gap - 200) * 1.5
-    speed = max(MIN_SHADOW_SPEED, min(MAX_SPEED, speed))
+    speed = max(MIN_DEFENCE_SPEED, min(MAX_SPEED, speed))
     return DefencePlan("SHADOW", target, speed)
