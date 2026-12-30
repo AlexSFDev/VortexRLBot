@@ -12,12 +12,14 @@ from mechanics.aerial import Aerial, find_aerial
 from mechanics.flip import dodge_into_ball
 from mechanics.jump_save import find_jump_save
 from mechanics.kickoff import Kickoff
+from mechanics.wall_play import find_wall_target, is_on_wall
 from mechanics.wavedash import Wavedash, should_land_wavedash, should_wavedash
 from util.boost_pad_tracker import BoostPadTracker
 from util.sequence import ControlStep, Sequence
 from util.vec import Vec3
 
 DEMO_JUMP_TIME = 0.4
+MAX_SPEED = 2300.0
 
 
 class VortexBot(Bot):
@@ -70,9 +72,21 @@ class VortexBot(Bot):
         decision = self.brain.decide(packet, self.index, self.ball_prediction)
         plan = decision.name
         target = decision.target
+        speed = decision.speed
         threat = None
 
-        if phase == MatchPhase.Active and plan != "SAVE":
+        wall = find_wall_target(
+            my_car,
+            self.ball_prediction,
+            packet.match_info.seconds_elapsed,
+            plan,
+            target,
+        )
+        if wall is not None:
+            target, plan = wall
+            speed = MAX_SPEED
+
+        if phase == MatchPhase.Active and decision.name != "SAVE":
             threat = find_demo_threat(packet, self.index)
 
         if self.recovery_controller.needs_recovery(my_car):
@@ -91,7 +105,7 @@ class VortexBot(Bot):
             controls = self.ground_controller.drive(my_car, target)
         else:
             pad = None
-            if phase == MatchPhase.Active and plan != "SAVE":
+            if phase == MatchPhase.Active and wall is None and plan != "SAVE":
                 pad = choose_boost_pad(
                     my_car,
                     self.boost_pad_tracker.boost_pads,
@@ -106,9 +120,7 @@ class VortexBot(Bot):
             if pad is not None:
                 plan = "BOOST"
                 target = pad
-            controls = self.ground_controller.drive(
-                my_car, drive_target, decision.speed
-            )
+            controls = self.ground_controller.drive(my_car, drive_target, speed)
 
         self._render(my_car, target, decision.intercept, plan)
 
@@ -145,7 +157,12 @@ class VortexBot(Bot):
             if aerial is not None:
                 self._render_aerial(car, aerial, saving)
                 return Sequence([aerial])
-            if saving:
+
+        if is_on_wall(car):
+            return None
+
+        if decision.name in ("ATTACK", "SAVE"):
+            if decision.name == "SAVE":
                 jump_save = find_jump_save(car, self.ball_prediction)
                 if jump_save is not None:
                     self._render(car, target, decision.intercept, "JUMP SAVE")
@@ -160,8 +177,9 @@ class VortexBot(Bot):
         return None
 
     def _render_aerial(self, car, aerial: Aerial, saving: bool):
-        label = "AERIAL SAVE" if saving else "AERIAL SHOT"
-        self._render(car, aerial.target, aerial.ball, label)
+        kind = "SAVE" if saving else "SHOT"
+        style = "FLIP " if aerial.flip else ""
+        self._render(car, aerial.target, aerial.ball, f"{style}AERIAL {kind}")
 
     def _render(self, car, target: Vec3, intercept: Vec3, plan: str):
         speed = Vec3(car.physics.velocity).length()
