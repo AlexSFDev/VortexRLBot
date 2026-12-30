@@ -6,6 +6,7 @@ from rlbot.managers import Bot
 from controllers.ground_controller import GroundController
 from controllers.recovery_controller import RecoveryController
 from intelligence.boost_manager import choose_boost_pad
+from intelligence.defence import plan_defence
 from intelligence.demo_avoidance import find_demo_threat
 from intelligence.targeting import choose_target, find_intercept
 from mechanics.flip import angle_to, dodge, dodge_into_ball
@@ -63,13 +64,20 @@ class VortexBot(Bot):
             packet.match_info.seconds_elapsed,
         )
         target_location, plan = choose_target(my_car, intercept)
+        desired_speed = 2300.0
         threat = None
 
         if phase == MatchPhase.Kickoff:
             plan = "KICKOFF"
             target_location = ball_location
         elif phase == MatchPhase.Active:
-            threat = find_demo_threat(packet, self.index)
+            defence = plan_defence(packet, self.index, self.ball_prediction)
+            if defence is not None:
+                plan = defence.name
+                target_location = defence.target
+                desired_speed = defence.speed
+            if plan != "SAVE":
+                threat = find_demo_threat(packet, self.index)
 
         if self.recovery_controller.needs_recovery(my_car):
             if should_land_wavedash(my_car):
@@ -87,7 +95,7 @@ class VortexBot(Bot):
             controls = self.ground_controller.drive(my_car, target_location)
         else:
             pad = None
-            if phase == MatchPhase.Active:
+            if phase == MatchPhase.Active and plan not in ("SAVE", "SHADOW"):
                 pad = choose_boost_pad(
                     my_car,
                     self.boost_pad_tracker.boost_pads,
@@ -104,7 +112,9 @@ class VortexBot(Bot):
             if pad is not None:
                 plan = "BOOST"
                 target_location = pad
-            controls = self.ground_controller.drive(my_car, drive_target)
+            controls = self.ground_controller.drive(
+                my_car, drive_target, desired_speed
+            )
 
         self._render(my_car.physics.velocity, target_location, intercept, plan)
 
@@ -118,7 +128,9 @@ class VortexBot(Bot):
             if distance < KICKOFF_FLIP_DISTANCE:
                 return dodge(angle_to(car, ball), 0.08)
             return None
-        if plan == "ATTACK":
+        if plan == "SHADOW":
+            return None
+        if plan in ("ATTACK", "SAVE"):
             attack = 1.0 if car.team == 0 else -1.0
             flip = dodge_into_ball(car, self.ball_prediction, attack)
             if flip is not None:
