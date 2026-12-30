@@ -5,14 +5,16 @@ from rlbot.managers import Bot
 
 from controllers.ground_controller import GroundController
 from controllers.recovery_controller import RecoveryController
+from intelligence.demo_avoidance import find_demo_threat
 from intelligence.targeting import choose_target, find_intercept
 from mechanics.flip import angle_to, dodge, dodge_into_ball
 from mechanics.wavedash import Wavedash, should_land_wavedash, should_wavedash
 from util.boost_pad_tracker import BoostPadTracker
-from util.sequence import Sequence
+from util.sequence import ControlStep, Sequence
 from util.vec import Vec3
 
 KICKOFF_FLIP_DISTANCE = 550.0
+DEMO_JUMP_TIME = 0.4
 
 
 class VortexBot(Bot):
@@ -60,10 +62,13 @@ class VortexBot(Bot):
             packet.match_info.seconds_elapsed,
         )
         target_location, plan = choose_target(my_car, intercept)
+        threat = None
 
         if phase == MatchPhase.Kickoff:
             plan = "KICKOFF"
             target_location = ball_location
+        elif phase == MatchPhase.Active:
+            threat = find_demo_threat(packet, self.index)
 
         if self.recovery_controller.needs_recovery(my_car):
             if should_land_wavedash(my_car):
@@ -71,6 +76,14 @@ class VortexBot(Bot):
                 return self.sequence.tick(packet)
             plan = "RECOVERY"
             controls = self.recovery_controller.recover(my_car, target_location)
+        elif threat is not None:
+            if threat.time < DEMO_JUMP_TIME:
+                jump = ControllerState(jump=True, throttle=1.0)
+                self.sequence = Sequence([ControlStep(0.2, jump)])
+                return self.sequence.tick(packet)
+            plan = "EVADE"
+            target_location = threat.escape_target
+            controls = self.ground_controller.drive(my_car, target_location)
         else:
             self.sequence = self._choose_sequence(
                 my_car, ball_location, target_location, plan
