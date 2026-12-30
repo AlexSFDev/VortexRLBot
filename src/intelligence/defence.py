@@ -14,10 +14,8 @@ MIN_ASSUMED_SPEED = 1400.0
 SLICE_STEP = 6
 CORNER_X = 3500.0
 CORNER_DEPTH = 2000.0
-POSSESSION_DISTANCE = 500.0
-POSSESSION_MARGIN = 300.0
 SHADOW_GAP = 1800.0
-CHALLENGE_DISTANCE = 2200.0
+GOAL_BUFFER = 300.0
 MIN_DEFENCE_SPEED = 300.0
 
 
@@ -28,22 +26,15 @@ class DefencePlan:
     speed: float
 
 
-def plan_defence(
-    packet: GamePacket, index: int, prediction: BallPrediction
+def save_plan(
+    packet: GamePacket, car: PlayerInfo, prediction: BallPrediction
 ) -> DefencePlan | None:
-    car = packet.players[index]
     attack = 1.0 if car.team == 0 else -1.0
     shot = predict_future_goal(prediction)
 
-    if shot is not None and shot.physics.location.y * attack < 0:
-        return _save(packet, car, prediction, shot, attack)
+    if shot is None or shot.physics.location.y * attack >= 0:
+        return None
 
-    return _shadow(packet, car, attack)
-
-
-def _save(
-    packet: GamePacket, car: PlayerInfo, prediction, shot, attack: float
-) -> DefencePlan:
     now = packet.match_info.seconds_elapsed
     location = Vec3(car.physics.location)
     speed = max(Vec3(car.physics.velocity).length(), MIN_ASSUMED_SPEED)
@@ -90,35 +81,13 @@ def _save(
     return DefencePlan("SAVE", block, block_speed)
 
 
-def _shadow(packet: GamePacket, car: PlayerInfo, attack: float) -> DefencePlan | None:
+def shadow_plan(packet: GamePacket, car: PlayerInfo) -> DefencePlan:
+    attack = 1.0 if car.team == 0 else -1.0
     ball = Vec3(packet.balls[0].physics.location)
     location = Vec3(car.physics.location)
-    own_goal = Vec3(0, -attack * GOAL_Y, 0)
-    my_distance = (ball - location).flat().length()
-
-    opponent_distances = [
-        (Vec3(other.physics.location) - ball).flat().length()
-        for other in packet.players
-        if other.team != car.team and other.demolished_timeout <= 0
-    ]
-
-    if not opponent_distances:
-        return None
-
-    nearest = min(opponent_distances)
-    goal_distance = (own_goal - ball).flat().length()
-
-    if (
-        nearest > POSSESSION_DISTANCE
-        or nearest + POSSESSION_MARGIN > my_distance
-        or ball.z > 300
-        or ball.y * attack > 2000
-        or goal_distance < CHALLENGE_DISTANCE
-        or (location.y - ball.y) * attack > 0
-    ):
-        return None
-
-    target = ball.flat() + (own_goal - ball).flat().normalized() * SHADOW_GAP
+    to_goal = (Vec3(0, -attack * GOAL_Y, 0) - ball).flat()
+    gap_from_ball = max(0.0, min(SHADOW_GAP, to_goal.length() - GOAL_BUFFER))
+    target = ball.flat() + to_goal.normalized() * gap_from_ball
     gap = (target - location).flat().length()
     ball_speed = Vec3(packet.balls[0].physics.velocity).flat().length()
     speed = ball_speed + (gap - 200) * 1.5
