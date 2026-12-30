@@ -5,6 +5,7 @@ from rlbot.managers import Bot
 
 from controllers.ground_controller import GroundController
 from controllers.recovery_controller import RecoveryController
+from intelligence.boost_manager import choose_boost_pad
 from intelligence.demo_avoidance import find_demo_threat
 from intelligence.targeting import choose_target, find_intercept
 from mechanics.flip import angle_to, dodge, dodge_into_ball
@@ -85,12 +86,25 @@ class VortexBot(Bot):
             target_location = threat.escape_target
             controls = self.ground_controller.drive(my_car, target_location)
         else:
+            pad = None
+            if phase == MatchPhase.Active:
+                pad = choose_boost_pad(
+                    my_car,
+                    self.boost_pad_tracker.boost_pads,
+                    target_location,
+                    ball_location,
+                    plan,
+                )
+            drive_target = target_location if pad is None else pad
             self.sequence = self._choose_sequence(
-                my_car, ball_location, target_location, plan
+                my_car, ball_location, drive_target, plan
             )
             if self.sequence is not None:
                 return self.sequence.tick(packet)
-            controls = self.ground_controller.drive(my_car, target_location)
+            if pad is not None:
+                plan = "BOOST"
+                target_location = pad
+            controls = self.ground_controller.drive(my_car, drive_target)
 
         self._render(my_car.physics.velocity, target_location, intercept, plan)
 
