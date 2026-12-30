@@ -31,6 +31,14 @@ CONTACT_OFFSET = 130.0
 BALL_DRIFT_LIMIT = 150.0
 CORNER_X = 3500.0
 CORNER_DEPTH = 2000.0
+GOAL_Y = 5120.0
+SETUP_MIN_BOOST = 60
+SETUP_MIN_HEIGHT = 500.0
+SETUP_MIN_RANGE = 1500.0
+SETUP_MAX_RANGE = 4500.0
+SETUP_OPPONENT_GAP = 1500.0
+SETUP_AIM_HEIGHT = 1300.0
+SETUP_AIM_WIDTH = 600.0
 
 
 def required_acceleration(
@@ -69,6 +77,8 @@ class Aerial(Step):
         ball: Vec3,
         arrival: float,
         flip: bool,
+        head_start: float = 0.0,
+        setup: bool = False,
     ):
         self.index = index
         self.prediction = prediction
@@ -76,6 +86,8 @@ class Aerial(Step):
         self.ball = ball
         self.arrival = arrival
         self.flip = flip
+        self.head_start = head_start
+        self.setup = setup
         self.start_time = None
         self.flip_time = None
         self.flip_controls = None
@@ -85,7 +97,7 @@ class Aerial(Step):
         now = packet.match_info.seconds_elapsed
         if self.start_time is None:
             self.start_time = now
-        elapsed = now - self.start_time
+        elapsed = now - self.start_time + self.head_start
         time_left = self.arrival - now
 
         if self.flip_time is not None:
@@ -169,6 +181,23 @@ class Aerial(Step):
         return True
 
 
+def can_set_up_double_tap(packet: GamePacket, index: int, ball: Vec3) -> bool:
+    car = packet.players[index]
+    attack = 1.0 if car.team == 0 else -1.0
+    backboard_range = GOAL_Y - ball.y * attack
+
+    return (
+        car.boost >= SETUP_MIN_BOOST
+        and ball.z > SETUP_MIN_HEIGHT
+        and SETUP_MIN_RANGE < backboard_range < SETUP_MAX_RANGE
+        and all(
+            Vec3(other.physics.location).dist(ball) > SETUP_OPPONENT_GAP
+            for other in packet.players
+            if other.team != car.team and other.demolished_timeout <= 0
+        )
+    )
+
+
 def find_aerial(
     packet: GamePacket,
     index: int,
@@ -214,6 +243,8 @@ def find_aerial(
         ):
             continue
 
+        setup = not saving and can_set_up_double_tap(packet, index, ball)
+
         if saving:
             side = ball.x if abs(ball.x) > 200 else ball.x - location.x
             aim = Vec3(
@@ -221,11 +252,18 @@ def find_aerial(
                 ball.y + attack * CORNER_DEPTH,
                 ball.z + 200,
             )
+        elif setup:
+            aim = Vec3(
+                max(-SETUP_AIM_WIDTH, min(SETUP_AIM_WIDTH, ball.x)),
+                attack * GOAL_Y,
+                SETUP_AIM_HEIGHT,
+            )
         else:
             aim = pick_goal_point(packet, index, ball)
 
         target = ball - (aim - ball).normalized() * CONTACT_OFFSET
-        options = (True, False) if time_left <= MAX_FLIP_ARRIVAL else (False,)
+        can_flip = time_left <= MAX_FLIP_ARRIVAL and not setup
+        options = (True, False) if can_flip else (False,)
 
         for flip in options:
             acceleration = required_acceleration(
@@ -236,7 +274,13 @@ def find_aerial(
             )
             if acceleration < max_acceleration and car.boost >= boost_needed:
                 return Aerial(
-                    index, prediction, target, ball, ball_slice.game_seconds, flip
+                    index,
+                    prediction,
+                    target,
+                    ball,
+                    ball_slice.game_seconds,
+                    flip,
+                    setup=setup,
                 )
 
     return None

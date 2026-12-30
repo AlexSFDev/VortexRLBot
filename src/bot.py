@@ -9,6 +9,7 @@ from intelligence.boost_manager import choose_boost_pad
 from intelligence.brain import Brain, Decision
 from intelligence.demo_avoidance import find_demo_threat
 from mechanics.aerial import Aerial, find_aerial
+from mechanics.double_tap import find_double_tap
 from mechanics.flip import dodge_into_ball
 from mechanics.jump_save import find_jump_save
 from mechanics.kickoff import Kickoff
@@ -90,6 +91,14 @@ class VortexBot(Bot):
             threat = find_demo_threat(packet, self.index)
 
         if self.recovery_controller.needs_recovery(my_car):
+            if phase == MatchPhase.Active and decision.name != "SAVE":
+                tap = find_double_tap(
+                    packet, self.index, lambda: self.ball_prediction
+                )
+                if tap is not None:
+                    self.sequence = Sequence([tap])
+                    self._render(my_car, tap.target, tap.ball, "DOUBLE TAP")
+                    return self.sequence.tick(packet)
             if should_land_wavedash(my_car):
                 self.sequence = Sequence([Wavedash(self.index, takeoff=False)])
                 return self.sequence.tick(packet)
@@ -177,9 +186,13 @@ class VortexBot(Bot):
         return None
 
     def _render_aerial(self, car, aerial: Aerial, saving: bool):
-        kind = "SAVE" if saving else "SHOT"
-        style = "FLIP " if aerial.flip else ""
-        self._render(car, aerial.target, aerial.ball, f"{style}AERIAL {kind}")
+        if aerial.setup:
+            label = "DOUBLE TAP SETUP"
+        else:
+            kind = "SAVE" if saving else "SHOT"
+            style = "FLIP " if aerial.flip else ""
+            label = f"{style}AERIAL {kind}"
+        self._render(car, aerial.target, aerial.ball, label)
 
     def _render(self, car, target: Vec3, intercept: Vec3, plan: str):
         speed = Vec3(car.physics.velocity).length()
