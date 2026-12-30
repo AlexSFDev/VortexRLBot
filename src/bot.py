@@ -1,74 +1,72 @@
 from typing import override
 
-from rlbot.flat import BallAnchor, ControllerState, GamePacket
+from rlbot.flat import CarAnchor, ControllerState, GamePacket
 from rlbot.managers import Bot
-from rlbot_flatbuffers import CarAnchor
 
-from util.ball_prediction_analysis import find_slice_at_time
+from controllers.ground_controller import GroundController
+from controllers.recovery_controller import RecoveryController
+from intelligence.targeting import choose_target, find_intercept
 from util.boost_pad_tracker import BoostPadTracker
-from util.drive import steer_toward_target
 from util.vec import Vec3
 
 
 class VortexBot(Bot):
     boost_pad_tracker: BoostPadTracker
+    ground_controller: GroundController
+    recovery_controller: RecoveryController
 
     @override
     def initialize(self):
         self.boost_pad_tracker = BoostPadTracker()
         self.boost_pad_tracker.initialize_boosts(self.field_info)
+        self.ground_controller = GroundController()
+        self.recovery_controller = RecoveryController()
 
     @override
     def get_output(self, packet: GamePacket) -> ControllerState:
         self.boost_pad_tracker.update_boost_status(packet)
 
-        if not packet.balls:
+        if not packet.balls or self.index >= len(packet.players):
             return ControllerState()
 
         my_car = packet.players[self.index]
-        car_location = Vec3(my_car.physics.location)
-        car_velocity = Vec3(my_car.physics.velocity)
+
+        if my_car.demolished_timeout > 0:
+            return ControllerState()
+
         ball_location = Vec3(packet.balls[0].physics.location)
-
-        target_location = ball_location
-
-        self.renderer.begin_rendering()
-
-        if car_location.dist(ball_location) > 1500:
-            future_ball = find_slice_at_time(
-                self.ball_prediction,
-                packet.match_info.seconds_elapsed + 2
-            )
-
-            if future_ball is not None:
-                target_location = Vec3(future_ball.physics.location)
-
-                self.renderer.draw_line_3d(
-                    BallAnchor(0),
-                    target_location,
-                    self.renderer.cyan
-                )
-
-        self.renderer.draw_line_3d(
-            CarAnchor(self.index),
-            target_location,
-            self.renderer.white
+        intercept = find_intercept(
+            my_car,
+            self.ball_prediction,
+            ball_location,
+            packet.match_info.seconds_elapsed,
         )
+        target_location, plan = choose_target(my_car, intercept)
 
-        self.renderer.draw_string_3d(
-            f"VORTEX | Speed: {car_velocity.length():.1f}",
-            CarAnchor(self.index),
-            1,
-            self.renderer.white
-        )
+        if self.recovery_controller.needs_recovery(my_car):
+            plan = "RECOVERY"
+            controls = self.recovery_controller.recover(my_car, target_location)
+        else:
+            controls = self.ground_controller.drive(my_car, target_location)
 
-        self.renderer.end_rendering()
-
-        controls = ControllerState()
-        controls.steer = steer_toward_target(my_car, target_location)
-        controls.throttle = 1.0
+        self._render(my_car.physics.velocity, target_location, intercept, plan)
 
         return controls
+
+    def _render(self, velocity, target_location: Vec3, intercept: Vec3, plan: str):
+        speed = Vec3(velocity).length()
+        self.renderer.begin_rendering()
+        self.renderer.draw_line_3d(target_location, intercept, self.renderer.cyan)
+        self.renderer.draw_line_3d(
+            CarAnchor(self.index), target_location, self.renderer.white
+        )
+        self.renderer.draw_string_3d(
+            f"VORTEX | {plan} | Speed: {speed:.1f}",
+            CarAnchor(self.index),
+            1,
+            self.renderer.white,
+        )
+        self.renderer.end_rendering()
 
 
 if __name__ == "__main__":
