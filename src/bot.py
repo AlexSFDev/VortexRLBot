@@ -9,6 +9,7 @@ from intelligence.boost_manager import choose_boost_pad
 from intelligence.defence import plan_defence
 from intelligence.demo_avoidance import find_demo_threat
 from intelligence.targeting import choose_target, find_intercept
+from mechanics.aerial import Aerial, find_aerial
 from mechanics.flip import angle_to, dodge, dodge_into_ball
 from mechanics.wavedash import Wavedash, should_land_wavedash, should_wavedash
 from util.boost_pad_tracker import BoostPadTracker
@@ -105,9 +106,14 @@ class VortexBot(Bot):
                 )
             drive_target = target_location if pad is None else pad
             self.sequence = self._choose_sequence(
-                my_car, ball_location, drive_target, plan
+                packet, ball_location, drive_target, plan
             )
             if self.sequence is not None:
+                step = self.sequence.steps[0]
+                if isinstance(step, Aerial):
+                    self._render(
+                        my_car.physics.velocity, step.target, step.ball, "AERIAL"
+                    )
                 return self.sequence.tick(packet)
             if pad is not None:
                 plan = "BOOST"
@@ -121,8 +127,9 @@ class VortexBot(Bot):
         return controls
 
     def _choose_sequence(
-        self, car, ball: Vec3, target: Vec3, plan: str
+        self, packet: GamePacket, ball: Vec3, target: Vec3, plan: str
     ) -> Sequence | None:
+        car = packet.players[self.index]
         if plan == "KICKOFF":
             distance = (ball - Vec3(car.physics.location)).flat().length()
             if distance < KICKOFF_FLIP_DISTANCE:
@@ -131,6 +138,9 @@ class VortexBot(Bot):
         if plan == "SHADOW":
             return None
         if plan in ("ATTACK", "SAVE"):
+            aerial = find_aerial(packet, self.index, lambda: self.ball_prediction)
+            if aerial is not None:
+                return Sequence([aerial])
             attack = 1.0 if car.team == 0 else -1.0
             flip = dodge_into_ball(car, self.ball_prediction, attack)
             if flip is not None:

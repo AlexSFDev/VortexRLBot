@@ -1,0 +1,162 @@
+from typing import Callable
+
+from rlbot.flat import AirState, BallPrediction, ControllerState, GamePacket, PlayerInfo
+
+from controllers.aerial_controller import point_nose
+from mechanics.flip import angle_to
+from util.ball_prediction_analysis import find_slice_at_time
+from util.orientation import Orientation
+from util.sequence import Step, StepResult
+from util.vec import Vec3
+
+JUMP_SPEED = 291.667
+JUMP_HOLD_ACCELERATION = 1458.333
+JUMP_HOLD_TIME = 0.2
+SECOND_JUMP_TIME = 0.25
+SECOND_JUMP_END = 0.3
+BOOST_ACCELERATION = 1058.0
+BOOST_PER_SECOND = 33.3
+MAX_PLANNED_ACCELERATION = 850.0
+ABORT_ACCELERATION = 1600.0
+MIN_HEIGHT = 300.0
+MAX_HEIGHT = 1500.0
+MIN_TIME = 0.8
+MAX_TIME = 2.5
+MAX_START_ANGLE = 0.5
+CONTACT_OFFSET = 130.0
+BALL_DRIFT_LIMIT = 150.0
+GOAL_Y = 5120.0
+
+
+def required_acceleration(
+    car: PlayerInfo, target: Vec3, time_left: float, elapsed: float, gravity: float
+) -> Vec3:
+    location = Vec3(car.physics.location)
+    velocity = Vec3(car.physics.velocity)
+    up = Orientation(car.physics.rotation).up
+    final = location + velocity * time_left
+    final = final + Vec3(0, 0, 0.5 * gravity * time_left**2)
+
+    jump = 0.0
+    if elapsed == 0:
+        jump += JUMP_SPEED * time_left
+    if elapsed < JUMP_HOLD_TIME:
+        remaining = JUMP_HOLD_TIME - elapsed
+        jump += JUMP_HOLD_ACCELERATION * remaining * (time_left - remaining / 2)
+    if elapsed < SECOND_JUMP_TIME:
+        jump += JUMP_SPEED * (time_left - (SECOND_JUMP_TIME - elapsed))
+
+    delta = target - (final + up * jump)
+    return delta * (2 / time_left**2)
+
+
+class Aerial(Step):
+    def __init__(
+        self,
+        index: int,
+        prediction: Callable[[], BallPrediction],
+        target: Vec3,
+        ball: Vec3,
+        arrival: float,
+    ):
+        self.index = index
+        self.prediction = prediction
+        self.target = target
+        self.ball = ball
+        self.arrival = arrival
+        self.start_time = None
+
+    def tick(self, packet: GamePacket) -> StepResult:
+        car = packet.players[self.index]
+        now = packet.match_info.seconds_elapsed
+        if self.start_time is None:
+            self.start_time = now
+        elapsed = now - self.start_time
+        time_left = self.arrival - now
+
+        if time_left < -0.1 or (elapsed > 0.4 and car.air_state == AirState.OnGround):
+            return StepResult(ControllerState(), True)
+
+        if time_left > 0.1 and self._ball_moved():
+            return StepResult(ControllerState(), True)
+
+        acceleration = required_acceleration(
+            car,
+            self.target,
+            max(time_left, 0.1),
+            elapsed,
+            packet.match_info.world_gravity_z,
+        )
+        size = acceleration.length()
+
+        if time_left > 0.4 and elapsed > SECOND_JUMP_END and size > ABORT_ACCELERATION:
+            return StepResult(ControllerState(), True)
+
+        if size > 100:
+            direction = acceleration.normalized()
+        else:
+            direction = (self.ball - Vec3(car.physics.location)).normalized()
+
+        controls = point_nose(car, direction)
+        forward = Orientation(car.physics.rotation).forward
+        controls.boost = acceleration.dot(forward) > 400 and direction.dot(forward) > 0.9
+        controls.throttle = 1.0
+
+        if elapsed < JUMP_HOLD_TIME:
+            controls.jump = True
+        elif SECOND_JUMP_TIME <= elapsed < SECOND_JUMP_END:
+            controls.jump = True
+            controls.pitch = 0.0
+            controls.yaw = 0.0
+            controls.roll = 0.0
+
+        return StepResult(controls, False)
+
+    def _ball_moved(self) -> bool:
+        ball_slice = find_slice_at_time(self.prediction(), self.arrival)
+        if ball_slice is None:
+            return True
+        return Vec3(ball_slice.physics.location).dist(self.ball) > BALL_DRIFT_LIMIT
+
+
+def find_aerial(
+    packet: GamePacket, index: int, prediction: Callable[[], BallPrediction]
+) -> Aerial | None:
+    car = packet.players[index]
+    location = Vec3(car.physics.location)
+    orientation = Orientation(car.physics.rotation)
+    attack = 1.0 if car.team == 0 else -1.0
+    now = packet.match_info.seconds_elapsed
+
+    if car.air_state != AirState.OnGround or orientation.up.z < 0.9 or location.z > 25:
+        return None
+
+    slices = prediction().slices
+
+    for i in range(0, len(slices), 6):
+        ball_slice = slices[i]
+        time_left = ball_slice.game_seconds - now
+        if time_left > MAX_TIME:
+            break
+
+        ball = Vec3(ball_slice.physics.location)
+        if (
+            time_left < MIN_TIME
+            or not MIN_HEIGHT < ball.z < MAX_HEIGHT
+            or abs(ball.y) > 5000
+            or (ball.y - location.y) * attack < 0
+            or abs(angle_to(car, ball)) > MAX_START_ANGLE
+        ):
+            continue
+
+        goal = Vec3(0, attack * GOAL_Y, 320)
+        target = ball - (goal - ball).normalized() * CONTACT_OFFSET
+        acceleration = required_acceleration(
+            car, target, time_left, 0, packet.match_info.world_gravity_z
+        ).length()
+        boost_needed = acceleration / BOOST_ACCELERATION * time_left * BOOST_PER_SECOND
+
+        if acceleration < MAX_PLANNED_ACCELERATION and car.boost >= boost_needed:
+            return Aerial(index, prediction, target, ball, ball_slice.game_seconds)
+
+    return None
