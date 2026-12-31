@@ -96,6 +96,29 @@ class VortexBot(Bot):
         if phase == MatchPhase.Active and decision.name != "SAVE":
             threat = find_demo_threat(packet, self.index)
 
+        if (
+            self.recovery_controller.needs_recovery(my_car)
+            and decision.name in ("ATTACK", "SAVE")
+        ):
+            aerial = find_aerial(
+                packet,
+                self.index,
+                lambda: self.ball_prediction,
+                decision.name == "SAVE",
+            )
+
+            if aerial is not None:
+                self.sequence = Sequence([aerial])
+
+                self._render(
+                    my_car,
+                    aerial.target,
+                    aerial.ball,
+                    "AIR AERIAL",
+                )
+
+                return self.sequence.tick(packet)
+
         if self.recovery_controller.needs_recovery(my_car):
             if phase == MatchPhase.Active and decision.name != "SAVE":
                 tap = find_double_tap(
@@ -145,7 +168,22 @@ class VortexBot(Bot):
 
             if self.sequence is not None:
                 return self.sequence.tick(packet)
-            controls = self.ground_controller.drive(my_car, drive_target, speed)
+            controls = self.ground_controller.drive(
+                my_car,
+                drive_target,
+                speed,
+            )
+
+            if decision.name == "SAVE" and packet.balls:
+                ball = Vec3(packet.balls[0].physics.location)
+
+                distance = (
+                    ball - Vec3(my_car.physics.location)
+                ).flat().length()
+
+                if ball.z <= 220 and distance < 1200:
+                    controls.handbrake = False
+                    controls.boost = False
 
         self._render(my_car, target, decision.intercept, plan)
 
@@ -174,6 +212,16 @@ class VortexBot(Bot):
         plan: str,
     ) -> Sequence | None:
         car = packet.players[self.index]
+
+        if decision.name == "SAVE" and packet.balls:
+            ball = Vec3(packet.balls[0].physics.location)
+
+            distance = (
+                ball - Vec3(car.physics.location)
+            ).flat().length()
+
+            if ball.z <= 220 and distance < 2200:
+                return None
 
         if plan not in ("ATTACK", "SAVE"):
             return None
@@ -230,13 +278,15 @@ class VortexBot(Bot):
         aerial.setup = False
 
     def _render_aerial(self, car, aerial: Aerial, saving: bool):
-        if aerial.setup:
-            label = "DOUBLE TAP SETUP"
-        else:
-            kind = "SAVE" if saving else "SHOT"
-            style = "FLIP " if aerial.flip else ""
-            label = f"{style}AERIAL {kind}"
-        self._render(car, aerial.target, aerial.ball, label)
+        kind = "SAVE" if saving else "SHOT"
+        launch = aerial.launch.upper()
+
+        self._render(
+            car,
+            aerial.target,
+            aerial.ball,
+            f"{launch} AERIAL {kind}",
+        )
 
     def _render(self, car, target: Vec3, intercept: Vec3, plan: str):
         speed = Vec3(car.physics.velocity).length()
