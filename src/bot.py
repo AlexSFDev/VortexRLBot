@@ -8,7 +8,8 @@ from controllers.recovery_controller import RecoveryController
 from intelligence.boost_manager import choose_boost_pad
 from intelligence.brain import Brain, Decision
 from intelligence.demo_avoidance import find_demo_threat
-from mechanics.aerial import Aerial, find_aerial
+from intelligence.shot_selector import pick_goal_point
+from mechanics.aerial import CONTACT_OFFSET, Aerial, find_aerial
 from mechanics.double_tap import find_double_tap
 from mechanics.flip import dodge_into_ball
 from mechanics.jump_save import find_jump_save
@@ -22,6 +23,9 @@ from util.vec import Vec3
 
 DEMO_JUMP_TIME = 0.4
 MAX_SPEED = 2300.0
+AERIAL_DELAY_ALLOWANCE = 0.3
+PINCH_OPPONENT_LEAD = 0.7
+SETUP_MIN_WIDTH = 1800.0
 
 
 class VortexBot(Bot):
@@ -82,7 +86,10 @@ class VortexBot(Bot):
         if wall is not None:
             target, plan = wall
             speed = MAX_SPEED
-        elif plan == "ATTACK":
+        elif (
+            plan == "ATTACK"
+            and decision.opponent_time - decision.ground_time > PINCH_OPPONENT_LEAD
+        ):
             approach = find_pinch_approach(my_car, self.ball_prediction, now)
             if approach is not None:
                 target, plan = approach, "PINCH"
@@ -134,6 +141,7 @@ class VortexBot(Bot):
             if pad is not None:
                 plan = "BOOST"
                 target = pad
+                speed = MAX_SPEED
             controls = self.ground_controller.drive(my_car, drive_target, speed)
 
         self._render(my_car, target, decision.intercept, plan)
@@ -168,7 +176,14 @@ class VortexBot(Bot):
             aerial = find_aerial(
                 packet, self.index, lambda: self.ball_prediction, saving
             )
-            if aerial is not None:
+            latest = (
+                packet.match_info.seconds_elapsed
+                + decision.ground_time
+                + AERIAL_DELAY_ALLOWANCE
+            )
+            if aerial is not None and (saving or aerial.arrival <= latest):
+                if aerial.setup and abs(aerial.ball.x) < SETUP_MIN_WIDTH:
+                    self._aim_at_goal(packet, aerial)
                 self._render_aerial(car, aerial, saving)
                 return Sequence([aerial])
 
@@ -189,6 +204,12 @@ class VortexBot(Bot):
         if should_wavedash(car, target):
             return Sequence([Wavedash(self.index, takeoff=True)])
         return None
+
+    def _aim_at_goal(self, packet: GamePacket, aerial: Aerial):
+        goal = pick_goal_point(packet, self.index, aerial.ball)
+        direction = (goal - aerial.ball).normalized()
+        aerial.target = aerial.ball - direction * CONTACT_OFFSET
+        aerial.setup = False
 
     def _render_aerial(self, car, aerial: Aerial, saving: bool):
         if aerial.setup:
