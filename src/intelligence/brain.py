@@ -8,12 +8,14 @@ from intelligence.shot_selector import pick_goal_point
 from intelligence.targeting import choose_target, find_intercept
 from util.vec import Vec3
 
-COMMIT_MARGIN = 0.20
-STAY_COMMITTED_MARGIN = 0.50
-PRESSURE_DEPTH = 1000.0
-PRESSURE_ALLOWANCE = 0.35
-DANGER_DISTANCE = 2200.0
+COMMIT_MARGIN = 0.15
+STAY_COMMITTED_MARGIN = 0.40
+ATTACKING_MARGIN = 0.30
+DEFENSIVE_MARGIN = 0.05
+TEAMMATE_MARGIN = 0.25
 GOAL_Y = 5120.0
+DANGER_DISTANCE = 2500.0
+ATTACKING_DEPTH = 1000.0
 
 
 @dataclass(slots=True)
@@ -50,10 +52,45 @@ class Brain:
         attack = 1.0 if car.team == 0 else -1.0
         now = packet.match_info.seconds_elapsed
         ball = Vec3(packet.balls[0].physics.location)
+        location = Vec3(car.physics.location)
 
         intercept, ground_time = find_intercept(
             car, prediction, ball, now
         )
+
+        def result(
+            state: str,
+            destination: Vec3,
+            speed: float,
+        ) -> Decision:
+            return Decision(
+                state,
+                destination,
+                speed,
+                intercept,
+                ground_time,
+                theirs,
+            )
+
+        theirs = UNREACHABLE
+
+        save = save_plan(packet, car, prediction)
+
+        if save is not None:
+            return result(save.name, save.target, save.speed)
+
+        teammate_time = UNREACHABLE
+
+        for other_index, other in enumerate(packet.players):
+            if other_index == index or other.demolished_timeout > 0:
+                continue
+
+            arrival = time_to_reach(other, prediction, now)
+
+            if other.team == car.team:
+                teammate_time = min(teammate_time, arrival)
+            else:
+                theirs = min(theirs, arrival)
 
         goal = pick_goal_point(packet, index, intercept)
 
@@ -61,59 +98,47 @@ class Brain:
             car, intercept, goal, ground_time
         )
 
-        theirs = min(
-            (
-                time_to_reach(other, prediction, now)
-                for other in packet.players
-                if other.team != car.team
-                and other.demolished_timeout <= 0
-            ),
-            default=UNREACHABLE,
+        own_goal = Vec3(0, -attack * GOAL_Y, 0)
+
+        defensive_distance = (
+            own_goal - ball
+        ).flat().length()
+
+        near_own_goal = defensive_distance < DANGER_DISTANCE
+        attacking = ball.y * attack > ATTACKING_DEPTH
+
+        if self.previous == "ATTACK":
+            margin = STAY_COMMITTED_MARGIN
+        else:
+            margin = COMMIT_MARGIN
+
+        if attacking:
+            margin = max(margin, ATTACKING_MARGIN)
+
+        if near_own_goal:
+            margin = min(margin, DEFENSIVE_MARGIN)
+
+        reachable = ground_time < UNREACHABLE
+
+        teammate_first = (
+            teammate_time + TEAMMATE_MARGIN < ground_time
         )
 
-        def result(
-            state: str,
-            destination: Vec3,
-            state_speed: float,
-        ) -> Decision:
-            return Decision(
-                state,
-                destination,
-                state_speed,
-                intercept,
-                ground_time,
-                theirs,
-            )
+        winning_challenge = ground_time <= theirs + margin
 
-        save = save_plan(packet, car, prediction)
+        goal_side = (location.y - intercept.y) * attack <= 0
 
-        if save is not None:
-            return result(save.name, save.target, save.speed)
+        if (
+            name != "ROTATE BACK"
+            and reachable
+            and winning_challenge
+            and not teammate_first
+            and (goal_side or self.previous == "ATTACK")
+        ):
+            return result("ATTACK", target, speed)
 
         if name == "ROTATE BACK":
             return result(name, target, speed)
-
-        mine = ground_time
-
-        own_goal = Vec3(0, -attack * GOAL_Y, 0)
-        near_own_goal = (
-            own_goal - ball
-        ).flat().length() < DANGER_DISTANCE
-
-        margin = (
-            STAY_COMMITTED_MARGIN
-            if self.previous == "ATTACK"
-            else COMMIT_MARGIN
-        )
-
-        if ball.y * attack > PRESSURE_DEPTH:
-            margin = max(margin, PRESSURE_ALLOWANCE)
-
-        if near_own_goal:
-            margin = min(margin, 0.10)
-
-        if mine < UNREACHABLE and mine <= theirs + margin:
-            return result("ATTACK", target, speed)
 
         shadow = shadow_plan(packet, car)
 

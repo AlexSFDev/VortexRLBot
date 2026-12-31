@@ -133,13 +133,18 @@ class VortexBot(Bot):
                     plan,
                 )
             drive_target = target if pad is None else pad
-            self.sequence = self._choose_mechanic(packet, decision, drive_target)
-            if self.sequence is not None:
-                return self.sequence.tick(packet)
+
             if pad is not None:
                 plan = "BOOST"
                 target = pad
                 speed = MAX_SPEED
+
+            self.sequence = self._choose_mechanic(
+                packet, decision, drive_target, plan
+            )
+
+            if self.sequence is not None:
+                return self.sequence.tick(packet)
             controls = self.ground_controller.drive(my_car, drive_target, speed)
 
         self._render(my_car, target, decision.intercept, plan)
@@ -162,45 +167,60 @@ class VortexBot(Bot):
         return controls
 
     def _choose_mechanic(
-        self, packet: GamePacket, decision: Decision, target: Vec3
+        self,
+        packet: GamePacket,
+        decision: Decision,
+        target: Vec3,
+        plan: str,
     ) -> Sequence | None:
         car = packet.players[self.index]
 
-        if decision.name == "SHADOW":
+        if plan not in ("ATTACK", "SAVE"):
             return None
 
-        if decision.name in ("ATTACK", "SAVE"):
-            saving = decision.name == "SAVE"
-            aerial = find_aerial(
-                packet, self.index, lambda: self.ball_prediction, saving
-            )
-            latest = (
-                packet.match_info.seconds_elapsed
-                + decision.ground_time
-                + AERIAL_DELAY_ALLOWANCE
-            )
-            if aerial is not None and (saving or aerial.arrival <= latest):
-                if aerial.setup and abs(aerial.ball.x) < SETUP_MIN_WIDTH:
-                    self._aim_at_goal(packet, aerial)
-                self._render_aerial(car, aerial, saving)
-                return Sequence([aerial])
+        if decision.name not in ("ATTACK", "SAVE"):
+            return None
+
+        saving = decision.name == "SAVE"
+
+        aerial = find_aerial(
+            packet, self.index, lambda: self.ball_prediction, saving
+        )
+
+        latest = (
+            packet.match_info.seconds_elapsed
+            + decision.ground_time
+            + AERIAL_DELAY_ALLOWANCE
+        )
+
+        if aerial is not None and (saving or aerial.arrival <= latest):
+            if aerial.setup and not saving and abs(aerial.ball.x) < SETUP_MIN_WIDTH:
+                self._aim_at_goal(packet, aerial)
+
+            self._render_aerial(car, aerial, saving)
+            return Sequence([aerial])
 
         if is_on_wall(car):
             return None
 
-        if decision.name in ("ATTACK", "SAVE"):
-            if decision.name == "SAVE":
-                jump_save = find_jump_save(car, self.ball_prediction)
-                if jump_save is not None:
-                    self._render(car, target, decision.intercept, "JUMP SAVE")
-                    return jump_save
-            attack = 1.0 if car.team == 0 else -1.0
-            flip = dodge_into_ball(car, self.ball_prediction, attack)
-            if flip is not None:
-                return flip
+        if saving:
+            jump_save = find_jump_save(car, self.ball_prediction)
+
+            if jump_save is not None:
+                self._render(car, target, decision.intercept, "JUMP SAVE")
+                return jump_save
+
+            return None
+
+        attack = 1.0 if car.team == 0 else -1.0
+        flip = dodge_into_ball(car, self.ball_prediction, attack)
+
+        if flip is not None:
+            return flip
 
         if should_wavedash(car, target):
             return Sequence([Wavedash(self.index, takeoff=True)])
+
         return None
 
     def _aim_at_goal(self, packet: GamePacket, aerial: Aerial):

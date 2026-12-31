@@ -9,6 +9,10 @@ MAX_SPEED = 2300.0
 MIN_TIMED_SPEED = 500.0
 EARLY_MARGIN = 0.25
 UPFIELD_MARGIN = 350.0
+MAX_SETUP_DISTANCE = 700.0
+CONTACT_DISTANCE = 180.0
+ALIGNMENT_TOLERANCE = 0.9
+FOLLOW_THROUGH = 180.0
 
 
 def find_intercept(
@@ -28,32 +32,48 @@ def choose_target(
     car_location = Vec3(car.physics.location)
     attack = 1.0 if car.team == 0 else -1.0
 
+    shot_direction = (goal - intercept).flat().normalized()
+
+    if shot_direction.length() < 1e-8:
+        shot_direction = Vec3(0, attack, 0)
+
+    to_ball = (intercept - car_location).flat()
+    distance = to_ball.length()
+    alignment = (
+        to_ball.normalized().dot(shot_direction)
+        if distance > 1.0
+        else 1.0
+    )
+
     if (car_location.y - intercept.y) * attack > UPFIELD_MARGIN:
         side = 1.0 if car_location.x >= intercept.x else -1.0
+
         retreat = Vec3(
             intercept.x + side * 800.0,
             intercept.y - attack * 1500.0,
             0,
         )
+
         return _inside_field(retreat), "ROTATE BACK", MAX_SPEED
 
-    shot_direction = (goal - intercept).flat().normalized()
+    if alignment >= ALIGNMENT_TOLERANCE or distance <= CONTACT_DISTANCE:
+        target = intercept + shot_direction * FOLLOW_THROUGH
+    else:
+        offset = min(MAX_SETUP_DISTANCE, distance * 0.45)
+        target = intercept - shot_direction * offset
 
-    if shot_direction.length() == 0:
-        shot_direction = Vec3(0, attack, 0)
-
-    distance = (intercept - car_location).flat().length()
-    offset = max(120.0, min(distance * 0.4, 1000.0))
-    target = _inside_field(intercept - shot_direction * offset)
+    target = _inside_field(target)
     speed = MAX_SPEED
 
     if (
         0 < time_left < UNREACHABLE
         and drive_time(car, intercept) < time_left - EARLY_MARGIN
+        and alignment >= ALIGNMENT_TOLERANCE
     ):
-        path = (target - car_location).flat().length()
-        path += (intercept - target).flat().length()
-        speed = max(MIN_TIMED_SPEED, min(MAX_SPEED, path / time_left))
+        speed = max(
+            MIN_TIMED_SPEED,
+            min(MAX_SPEED, distance / time_left),
+        )
 
     return target, "ATTACK", speed
 
