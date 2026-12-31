@@ -7,7 +7,7 @@ from util.orientation import Orientation
 from util.vec import Vec3
 
 UNREACHABLE = 6.0
-REACH_HEIGHT = 300.0
+REACH_HEIGHT = 150.0
 CONTACT_REACH = 150.0
 BOOSTED_TOP_SPEED = 2300.0
 THROTTLE_TOP_SPEED = 1410.0

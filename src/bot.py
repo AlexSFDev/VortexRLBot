@@ -65,8 +65,6 @@ class VortexBot(Bot):
             MatchPhase.Kickoff,
         ):
             self.sequence = None
-
-        if my_car.demolished_timeout > 0:
             return ControllerState()
 
         if self.sequence is not None and not self.sequence.done:

@@ -18,40 +18,57 @@ MAX_SMALL_DISTANCE = 1500.0
 
 
 def choose_boost_pad(
-    car: PlayerInfo, pads: list[BoostPad], destination: Vec3, ball: Vec3, plan: str
+    car: PlayerInfo,
+    pads: list[BoostPad],
+    destination: Vec3,
+    ball: Vec3,
+    plan: str,
 ) -> Vec3 | None:
     attack = 1.0 if car.team == 0 else -1.0
     location = Vec3(car.physics.location).flat()
+    destination = destination.flat()
     ball_distance = (ball - location).flat().length()
 
     if (
         car.boost >= ENOUGH_BOOST
         or ball.y * attack < -DEFENCE_LINE
         or ball_distance < CLOSE_BALL_DISTANCE
+        or plan in ("SAVE", "PINCH", "SHADOW")
     ):
         return None
 
-    route = destination.flat() - location
+    route = destination - location
     route_length = route.length()
+
+    if route_length < 1:
+        return None
 
     if car.boost < LOW_BOOST and (
         plan == "ROTATE BACK" or ball_distance > FAR_BALL_DISTANCE
     ):
         best_pad = None
         best_detour = MAX_FULL_DETOUR
+
         for pad in pads:
             if not pad.is_full_boost or not pad.is_active:
                 continue
+
             spot = pad.location.flat()
-            detour = location.dist(spot) + spot.dist(destination.flat()) - route_length
-            if detour < best_detour and abs(angle_to(car, pad.location)) < MAX_FULL_ANGLE:
+            detour = (
+                location.dist(spot)
+                + spot.dist(destination)
+                - route_length
+            )
+
+            if (
+                detour < best_detour
+                and abs(angle_to(car, pad.location)) < MAX_FULL_ANGLE
+            ):
                 best_pad = pad.location
                 best_detour = detour
+
         if best_pad is not None:
             return best_pad
-
-    if route_length < 1:
-        return None
 
     direction = route.normalized()
     nearest_pad = None
@@ -60,8 +77,10 @@ def choose_boost_pad(
     for pad in pads:
         if pad.is_full_boost or not pad.is_active:
             continue
+
         offset = pad.location.flat() - location
         along = offset.dot(direction)
+
         if (
             MIN_SMALL_DISTANCE < along < nearest_distance
             and (offset - direction * along).length() < MAX_SMALL_OFFSET
