@@ -18,6 +18,7 @@ SECOND_JUMP_TIME = 0.25
 SECOND_JUMP_END = 0.3
 BOOST_ACCELERATION = 1058.0
 BOOST_PER_SECOND = 33.3
+BOOST_PULSE = 0.1
 ABORT_ACCELERATION = 1600.0
 MIN_HEIGHT = 250.0
 MAX_HEIGHT = 1800.0
@@ -91,6 +92,9 @@ class Aerial(Step):
         self.start_time = None
         self.flip_time = None
         self.flip_controls = None
+        self.last_time = None
+        self.boost_credit = 0.0
+        self.boost_until = 0.0
 
     def tick(self, packet: GamePacket) -> StepResult:
         car = packet.players[self.index]
@@ -134,7 +138,10 @@ class Aerial(Step):
 
         controls = point_nose(car, direction)
         forward = Orientation(car.physics.rotation).forward
-        controls.boost = acceleration.dot(forward) > 400 and direction.dot(forward) > 0.9
+        ratio = 0.0
+        if direction.dot(forward) > 0.9:
+            ratio = max(0.0, min(1.0, acceleration.dot(forward) / BOOST_ACCELERATION))
+        controls.boost = self._feather(now, ratio)
         controls.throttle = 1.0
 
         if elapsed < JUMP_HOLD_TIME:
@@ -146,6 +153,17 @@ class Aerial(Step):
             controls.roll = 0.0
 
         return StepResult(controls, False)
+
+    def _feather(self, now: float, ratio: float) -> bool:
+        step = 0.0 if self.last_time is None else now - self.last_time
+        self.last_time = now
+        self.boost_credit = min(BOOST_PULSE, self.boost_credit + ratio * step)
+
+        if now >= self.boost_until and self.boost_credit >= BOOST_PULSE * 0.99:
+            self.boost_until = now + BOOST_PULSE
+            self.boost_credit = 0.0
+
+        return now < self.boost_until
 
     def _should_flip(self, car: PlayerInfo, time_left: float) -> bool:
         return (
