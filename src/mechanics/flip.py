@@ -2,7 +2,7 @@ import math
 
 from rlbot.flat import BallPrediction, ControllerState, PlayerInfo
 
-from mechanics.pinch import find_ground_pinch
+from mechanics.pinch import find_pinch
 from util.orientation import Orientation, relative_location
 from util.sequence import ControlStep, Sequence
 from util.vec import Vec3
@@ -45,8 +45,8 @@ def dodge(angle: float, jump_time: float) -> Sequence:
 def dodge_into_ball(
     car: PlayerInfo, prediction: BallPrediction, attack: float
 ) -> Sequence | None:
-    pinch = find_ground_pinch(car, prediction, attack)
-    if pinch is not None:
+    pinch, waiting = find_pinch(car, prediction, attack)
+    if pinch is not None or waiting:
         return pinch
 
     if len(prediction.slices) <= LOOKAHEAD_SLICES:

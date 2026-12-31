@@ -13,6 +13,7 @@ from mechanics.double_tap import find_double_tap
 from mechanics.flip import dodge_into_ball
 from mechanics.jump_save import find_jump_save
 from mechanics.kickoff import Kickoff
+from mechanics.pinch import find_pinch_approach
 from mechanics.wall_play import find_wall_target, is_on_wall
 from mechanics.wavedash import Wavedash, should_land_wavedash, should_wavedash
 from util.boost_pad_tracker import BoostPadTracker
@@ -71,21 +72,21 @@ class VortexBot(Bot):
             return self._kickoff(packet)
 
         decision = self.brain.decide(packet, self.index, self.ball_prediction)
+        now = packet.match_info.seconds_elapsed
         plan = decision.name
         target = decision.target
         speed = decision.speed
         threat = None
 
-        wall = find_wall_target(
-            my_car,
-            self.ball_prediction,
-            packet.match_info.seconds_elapsed,
-            plan,
-            target,
-        )
+        wall = find_wall_target(my_car, self.ball_prediction, now, plan, target)
         if wall is not None:
             target, plan = wall
             speed = MAX_SPEED
+        elif plan == "ATTACK":
+            approach = find_pinch_approach(my_car, self.ball_prediction, now)
+            if approach is not None:
+                target, plan = approach, "PINCH"
+                speed = MAX_SPEED
 
         if phase == MatchPhase.Active and decision.name != "SAVE":
             threat = find_demo_threat(packet, self.index)
@@ -114,7 +115,11 @@ class VortexBot(Bot):
             controls = self.ground_controller.drive(my_car, target)
         else:
             pad = None
-            if phase == MatchPhase.Active and wall is None and plan != "SAVE":
+            if (
+                phase == MatchPhase.Active
+                and wall is None
+                and plan not in ("SAVE", "PINCH")
+            ):
                 pad = choose_boost_pad(
                     my_car,
                     self.boost_pad_tracker.boost_pads,
