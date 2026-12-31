@@ -120,6 +120,7 @@ To see the on-screen debug text, set `enable_rendering = true` in `rlbot.toml`.
 - [x] 0.2.5: Recoveries & Air Control.
 - [x] 0.2.6: Smarter AI & Decisions.
 - [x] 0.2.7: Improved Decision Making.
+- [x] 0.2.8: Vortex 0.2.8 - Improved Shooting, Defence, Shot Prediction & Flip Accuracy.
 - [ ] 0.3.0: Air dribbling
 - [ ] Later: Musty and breezy flicks, ceiling shots, flip resets, psychos
 
