@@ -118,6 +118,7 @@ To see the on-screen debug text, set `enable_rendering = true` in `rlbot.toml`.
 - [x] 0.2.3: Simple Pinches.
 - [x] 0.2.4: Advanced Pinches.
 - [x] 0.2.5: Recoveries & Air Control.
+- [x] 0.2.6: Smarter AI & Decisions.
 - [ ] 0.3.0: Air dribbling
 - [ ] Later: Musty and breezy flicks, ceiling shots, flip resets, psychos
 
