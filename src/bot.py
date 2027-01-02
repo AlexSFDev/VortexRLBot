@@ -96,29 +96,6 @@ class VortexBot(Bot):
         if phase == MatchPhase.Active and decision.name != "SAVE":
             threat = find_demo_threat(packet, self.index)
 
-        if (
-            self.recovery_controller.needs_recovery(my_car)
-            and decision.name in ("ATTACK", "SAVE")
-        ):
-            aerial = find_aerial(
-                packet,
-                self.index,
-                lambda: self.ball_prediction,
-                decision.name == "SAVE",
-            )
-
-            if aerial is not None:
-                self.sequence = Sequence([aerial])
-
-                self._render(
-                    my_car,
-                    aerial.target,
-                    aerial.ball,
-                    "AIR AERIAL",
-                )
-
-                return self.sequence.tick(packet)
-
         if self.recovery_controller.needs_recovery(my_car):
             if phase == MatchPhase.Active and decision.name != "SAVE":
                 tap = find_double_tap(
@@ -131,6 +108,17 @@ class VortexBot(Bot):
             if should_land_wavedash(my_car):
                 self.sequence = Sequence([Wavedash(self.index, takeoff=False)])
                 return self.sequence.tick(packet)
+            if decision.name in ("ATTACK", "SAVE"):
+                aerial = find_aerial(
+                    packet,
+                    self.index,
+                    lambda: self.ball_prediction,
+                    decision.name == "SAVE",
+                )
+                if aerial is not None:
+                    self.sequence = Sequence([aerial])
+                    self._render(my_car, aerial.target, aerial.ball, "AIR AERIAL")
+                    return self.sequence.tick(packet)
             plan = "RECOVERY"
             controls = self.recovery_controller.recover(my_car, target)
         elif threat is not None:
@@ -278,15 +266,14 @@ class VortexBot(Bot):
         aerial.setup = False
 
     def _render_aerial(self, car, aerial: Aerial, saving: bool):
-        kind = "SAVE" if saving else "SHOT"
-        launch = aerial.launch.upper()
+        if aerial.setup:
+            label = "DOUBLE TAP SETUP"
+        else:
+            kind = "SAVE" if saving else "SHOT"
+            style = "FLIP " if aerial.flip else ""
+            label = f"{aerial.launch.upper()} {style}AERIAL {kind}"
 
-        self._render(
-            car,
-            aerial.target,
-            aerial.ball,
-            f"{launch} AERIAL {kind}",
-        )
+        self._render(car, aerial.target, aerial.ball, label)
 
     def _render(self, car, target: Vec3, intercept: Vec3, plan: str):
         speed = Vec3(car.physics.velocity).length()

@@ -58,8 +58,8 @@ def orient(
     )
 
     controls.pitch = limit_to_safe_range(
-        -pitch_error * PITCH_GAIN
-        + forward_change.dot(up) * PITCH_DAMPING
+        pitch_error * PITCH_GAIN
+        - forward_change.dot(up) * PITCH_DAMPING
     )
 
     roll_reference = (

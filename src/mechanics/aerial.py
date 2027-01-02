@@ -45,6 +45,20 @@ BACK_WALL_Y = 4900.0
 BOOST_RESERVE = 5.0
 TURN_RATE_ESTIMATE = 5.0
 
+MAX_FLIP_ARRIVAL = 1.3
+FLIP_TIME_LEFT = 0.12
+FLIP_DISTANCE = 280.0
+FLIP_HOLD = 0.2
+
+GOAL_Y = 5120.0
+SETUP_MIN_BOOST = 60
+SETUP_MIN_HEIGHT = 500.0
+SETUP_MIN_RANGE = 1500.0
+SETUP_MAX_RANGE = 4500.0
+SETUP_OPPONENT_GAP = 1500.0
+SETUP_AIM_HEIGHT = 1300.0
+SETUP_AIM_WIDTH = 600.0
+
 
 def required_acceleration(
     car: PlayerInfo,
@@ -170,6 +184,8 @@ class Aerial(Step):
         self.last_time = None
         self.second_jump_sent = False
         self.launched = False
+        self.flip_time = None
+        self.flip_controls = None
 
     def tick(self, packet: GamePacket) -> StepResult:
         car = packet.players[self.index]
@@ -188,6 +204,12 @@ class Aerial(Step):
 
         time_left = self.arrival - now
 
+        if self.flip_time is not None:
+            return StepResult(
+                self.flip_controls,
+                now - self.flip_time > FLIP_HOLD,
+            )
+
         if time_left < -0.08:
             return StepResult(ControllerState(), True)
 
@@ -199,6 +221,11 @@ class Aerial(Step):
 
         if not self._track_ball():
             return StepResult(ControllerState(), True)
+
+        if self._should_flip(car, time_left):
+            self.flip_time = now
+            self.flip_controls = self._dodge_controls(car)
+            return StepResult(self.flip_controls, False)
 
         if time_left <= 0:
             return StepResult(ControllerState(), True)
@@ -270,6 +297,31 @@ class Aerial(Step):
 
         return StepResult(controls, False)
 
+    def _should_flip(self, car: PlayerInfo, time_left: float) -> bool:
+        return (
+            self.flip
+            and time_left <= FLIP_TIME_LEFT
+            and not car.has_dodged
+            and not car.has_double_jumped
+            and (car.dodge_timeout > 0 or not car.has_jumped)
+            and not car.last_input.jump
+            and Vec3(car.physics.location).dist(self.ball) < FLIP_DISTANCE
+        )
+
+    def _dodge_controls(self, car: PlayerInfo) -> ControllerState:
+        offset = self.ball - Vec3(car.physics.location)
+        yaw = car.physics.rotation.yaw
+        ahead = offset.x * math.cos(yaw) + offset.y * math.sin(yaw)
+        sideways = offset.y * math.cos(yaw) - offset.x * math.sin(yaw)
+        angle = math.atan2(sideways, ahead)
+
+        return ControllerState(
+            jump=True,
+            pitch=-math.cos(angle),
+            yaw=math.sin(angle),
+            throttle=1.0,
+        )
+
     def _track_ball(self) -> bool:
         ball_slice = find_slice_at_time(
             self.prediction(),
@@ -288,6 +340,27 @@ class Aerial(Step):
         self.ball = ball
 
         return True
+
+
+def can_set_up_double_tap(
+    packet: GamePacket,
+    index: int,
+    ball: Vec3,
+) -> bool:
+    car = packet.players[index]
+    attack = 1.0 if car.team == 0 else -1.0
+    backboard_range = GOAL_Y - ball.y * attack
+
+    return (
+        car.boost >= SETUP_MIN_BOOST
+        and ball.z > SETUP_MIN_HEIGHT
+        and SETUP_MIN_RANGE < backboard_range < SETUP_MAX_RANGE
+        and all(
+            Vec3(other.physics.location).dist(ball) > SETUP_OPPONENT_GAP
+            for other in packet.players
+            if other.team != car.team and other.demolished_timeout <= 0
+        )
+    )
 
 
 def find_aerial(
@@ -345,6 +418,12 @@ def find_aerial(
             if (ball.y - location.y) * attack < -300:
                 continue
 
+        setup = (
+            not saving
+            and launch != "air"
+            and can_set_up_double_tap(packet, index, ball)
+        )
+
         if saving:
             side = 1.0 if ball.x >= 0 else -1.0
 
@@ -355,6 +434,12 @@ def find_aerial(
                     min(5000, ball.y + attack * 2000),
                 ),
                 ball.z + 100,
+            )
+        elif setup:
+            aim = Vec3(
+                max(-SETUP_AIM_WIDTH, min(SETUP_AIM_WIDTH, ball.x)),
+                attack * GOAL_Y,
+                SETUP_AIM_HEIGHT,
             )
         else:
             aim = pick_goal_point(packet, index, ball)
@@ -372,7 +457,11 @@ def find_aerial(
             jump_options = (False,)
             elapsed = 1.0
         else:
-            jump_options = (True, False)
+            if setup or time_left > MAX_FLIP_ARRIVAL:
+                jump_options = (True,)
+            else:
+                jump_options = (True, False)
+
             elapsed = 0.0
 
         for double_jump in jump_options:
@@ -427,12 +516,13 @@ def find_aerial(
                     ball,
                     ball_slice.game_seconds,
                     double_jump,
+                    setup,
                 )
 
     if best_candidate is None:
         return None
 
-    target, ball, arrival, double_jump = best_candidate
+    target, ball, arrival, double_jump, setup = best_candidate
 
     return Aerial(
         index,
@@ -441,5 +531,6 @@ def find_aerial(
         ball,
         arrival,
         not double_jump,
+        setup=setup,
         launch=launch,
     )
